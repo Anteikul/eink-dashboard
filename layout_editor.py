@@ -859,6 +859,30 @@ def fit_canvas(image, view_size, background):
     return panel
 
 
+def _date_pixel_spans(source_size, target_size):
+    if target_size >= source_size:
+        for index in range(target_size):
+            pixel = floor((index + .5) * source_size / target_size)
+            yield range(pixel, pixel + 1)
+    else:
+        for index in range(target_size):
+            start = ceil(index * source_size / target_size - .5)
+            stop = ceil((index + 1) * source_size / target_size - .5)
+            yield range(start, stop)
+
+
+def _shrink_date_ink(layer, width, height):
+    # Keep every ink pixel when merging source pixels into a smaller text glyph.
+    pixels = layer.load()
+    columns = tuple(_date_pixel_spans(layer.width, width))
+    rows = _date_pixel_spans(layer.height, height)
+    data = bytes(
+        255 * any(pixels[x, y] for y in row for x in column)
+        for row in rows for column in columns
+    )
+    return Image.frombytes('L', (width, height), data).convert('1', dither=Image.Dither.NONE)
+
+
 def render_custom(layout, now, theme, language, *, weather=None, units='celsius', track=None,
                   cover=None, progress=0.0, duration_ms=0, size=PANEL_SIZE, weather_enabled=True, view_size=None):
     """Draw widgets back to front, using their boxes to clip every layer."""
@@ -886,8 +910,11 @@ def render_custom(layout, now, theme, language, *, weather=None, units='celsius'
             position = (_placement_left(widget, width, size[0], now, units, language),
                         min(placement['y'], size[1] - height))
             layer = layer.crop((left, top, left + w, top + h))
-            resample = Image.Resampling.LANCZOS if gray and not widget.get('mask') else Image.Resampling.NEAREST
-            layer = layer.resize((width, height), resample)
+            if widget['type'] == 'date' and (width < w or height < h):
+                layer = _shrink_date_ink(layer, width, height)
+            else:
+                resample = Image.Resampling.LANCZOS if gray and not widget.get('mask') else Image.Resampling.NEAREST
+                layer = layer.resize((width, height), resample)
         if opaque:
             alpha = layer.getchannel('A') if layer.mode == 'RGBA' else None
             image.paste(layer, position, alpha)
