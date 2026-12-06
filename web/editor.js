@@ -466,7 +466,8 @@
       hasGrayPhoto ||= gray;
       if (tile && tile.bounds) {
         const {x, y, w, h} = tile.bounds;
-        composeTile(atlas, x, tile.y + y, w, h, controlBounds(widget), gray && !widget.mask);
+        composeTile(atlas, x, tile.y + y, w, h, controlBounds(widget), gray && !widget.mask,
+          widget.type === 'date');
       } else if (tile && !widget.placement) {
         composeTile(atlas, 0, tile.y, tile.w, tile.h, widget);
       }
@@ -572,19 +573,67 @@
     composeTile(tile, 0, 0, w, h, layer);
   }
 
-  function composeTile(source, sourceX, sourceY, sourceWidth, sourceHeight, {x, y, w, h}, smooth = false) {
-    frame.imageSmoothingEnabled = smooth;
-    if (drag?.erase) {
-      eraseContext.clearRect(0, 0, w, h);
-      eraseContext.imageSmoothingEnabled = smooth;
+  function datePixelSpans(sourceSize, targetSize) {
+    return Array.from({length: targetSize}, (_, index) => {
+      if (targetSize >= sourceSize) {
+        const pixel = Math.floor((index + .5) * sourceSize / targetSize);
+        return [pixel, pixel + 1];
+      }
+      return [
+        Math.ceil(index * sourceSize / targetSize - .5),
+        Math.ceil((index + 1) * sourceSize / targetSize - .5),
+      ];
+    });
+  }
+
+  function shrinkDateInk(source, target) {
+    // Match the panel renderer by merging all ink mapped to each pixel.
+    const columns = datePixelSpans(source.width, target.width);
+    const rows = datePixelSpans(source.height, target.height);
+    for (const [y, [top, bottom]] of rows.entries()) {
+      for (const [x, [left, right]] of columns.entries()) {
+        for (let sy = top; sy < bottom; sy++) {
+          const start = (sy * source.width + left) * 4;
+          const end = (sy * source.width + right) * 4;
+          for (let pixel = start; pixel < end; pixel += 4) {
+            if (!source.data[pixel + 3]) continue;
+            const offset = (y * target.width + x) * 4;
+            target.data.set(source.data.subarray(pixel, pixel + 4), offset);
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  function composeTile(source, sourceX, sourceY, sourceWidth, sourceHeight, {x, y, w, h},
+    smooth = false, date = false) {
+    const preserveInk = date && (w < sourceWidth || h < sourceHeight);
+    const erasing = Boolean(drag?.erase);
+    if (!preserveInk && !erasing) {
+      frame.imageSmoothingEnabled = smooth;
+      frame.drawImage(source, sourceX, sourceY, sourceWidth, sourceHeight, x, y, w, h);
+      return;
+    }
+    eraseContext.clearRect(0, 0, Math.max(w, sourceWidth), Math.max(h, sourceHeight));
+    eraseContext.imageSmoothingEnabled = smooth;
+    if (preserveInk) {
+      eraseContext.drawImage(source, sourceX, sourceY, sourceWidth, sourceHeight,
+        0, 0, sourceWidth, sourceHeight);
+      const original = eraseContext.getImageData(0, 0, sourceWidth, sourceHeight);
+      const resized = eraseContext.createImageData(w, h);
+      shrinkDateInk(original, resized);
+      eraseContext.putImageData(resized, 0, 0);
+    } else {
       eraseContext.drawImage(source, sourceX, sourceY, sourceWidth, sourceHeight, 0, 0, w, h);
+    }
+    if (erasing) {
       eraseContext.globalCompositeOperation = 'destination-out';
       eraseContext.drawImage(drawing, -x, -y);
       eraseContext.globalCompositeOperation = 'source-over';
-      frame.drawImage(eraseSurface, 0, 0, w, h, x, y, w, h);
-    } else {
-      frame.drawImage(source, sourceX, sourceY, sourceWidth, sourceHeight, x, y, w, h);
     }
+    frame.imageSmoothingEnabled = false;
+    frame.drawImage(eraseSurface, 0, 0, w, h, x, y, w, h);
   }
 
   function changeLayers(transform) {
